@@ -41,8 +41,6 @@ My Cat 是一只会生活在 Windows 桌面上的小猫。它使用基于真实�
 
 适用于 Windows 10/11 x64，无需管理员权限或预装 .NET。安装到 `%LOCALAPPDATA%\Programs\MyCat\0.6.2`，自动创建桌面和开始菜单快捷方式。可在 Windows 设置的“已安装的应用”中卸载 My Cat，卸载会保留用户数据。安装程序尚未签名，Windows 可能显示 SmartScreen 提示，请核对下载来源及发布页的 SHA-256。
 
-如需自行生成安装包，在 Windows 上安装 .NET 9 SDK 后运行 ` .\scripts\package-installer.ps1`。输出位于 `artifacts\installer-0.6.2`。
-
 ### 方式二：从源码运行
 
 如果你是开发者，先安装：

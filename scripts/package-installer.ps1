@@ -16,7 +16,7 @@ Copy-Item (Join-Path $PSScriptRoot 'install-user.ps1') $stage
 Copy-Item (Join-Path $PSScriptRoot 'install-entry.cmd') $stage
 $exe = Join-Path $output "MyCat-Setup-0.6.2-$Runtime.exe"
 $setupOutput = Join-Path $stage 'setup'
-dotnet publish (Join-Path $root 'installer\MyCat.Setup.csproj') -c Release -r $Runtime --self-contained true --configfile (Join-Path $root 'NuGet.Publish.Config') -o $setupOutput "-p:PayloadPath=$(Join-Path $stage 'MyCat-payload.zip')" -p:NuGetAudit=false
+dotnet publish (Join-Path $root 'installer\MyCat.Setup.csproj') -c Release -r $Runtime --self-contained true --configfile (Join-Path $root 'NuGet.Publish.Config') -o $setupOutput "-p:PayloadPath=$(Join-Path $stage 'MyCat-payload.zip')" -p:EnableCompressionInSingleFile=true -p:NuGetAudit=false
 if ($LASTEXITCODE -ne 0) { throw 'Setup build failed.' }
 Copy-Item -LiteralPath (Join-Path $setupOutput 'MyCat.Setup.exe') -Destination $exe -Force
 Get-FileHash -LiteralPath $exe -Algorithm SHA256 | Format-List
