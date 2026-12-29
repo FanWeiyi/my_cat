@@ -209,9 +209,13 @@
     },
     {
       "actionId": "observation_rest",
-      "directory": "observation_rest",
+      "directory": "observation_rest_nod",
       "loop": false,
-      "frameDurationMilliseconds": 140
+      "frameDurationMilliseconds": 140,
+      "frameDurationsMilliseconds": [
+        260, 110, 90, 90, 110, 160, 240, 120,
+        90, 100, 140, 160, 110, 100, 110, 210
+      ]
     },
     {
       "actionId": "observation_activity",

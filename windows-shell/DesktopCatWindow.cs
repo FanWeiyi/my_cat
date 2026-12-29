@@ -57,7 +57,15 @@ internal sealed class DesktopCatWindow : Window
     private readonly CatBehaviorController _behavior = new();
     private readonly AgentSessionMonitor _codexActivity = new();
     private AgentNotice? _agentNotice;
-    private bool _autoApproach = true;
+    private ReminderSettings _settings = ReminderSettings.Load();
+    private bool _autoApproach => _settings.Approach;
+    private readonly Queue<string> _reminders = new();
+    private DateTime _checkedMinute;
+    private string? _notice;
+    private DateTimeOffset _approachUntil;
+    private DateTimeOffset _holdUntil;
+    private DateTimeOffset _stretchUntil;
+    private ReminderWindow? _reminderWindow;
     private Window? _usageWindow;
     private readonly ContextMenu _catMenu;
     private readonly DesktopEnvironmentService _environment = new();
@@ -140,6 +148,8 @@ internal sealed class DesktopCatWindow : Window
             eventType => Dispatcher.BeginInvoke(() => Record(eventType, CatEventSource.TrayMenu)),
             enabled => Dispatcher.BeginInvoke(() => SetQuietMode(enabled)),
             () => Dispatcher.BeginInvoke(OpenBehaviorSettings),
+            () => Dispatcher.BeginInvoke(OpenReminders),
+            () => Dispatcher.BeginInvoke(StretchCat),
             () => Dispatcher.BeginInvoke(ShowChatGptConnection),
             () => Dispatcher.BeginInvoke(ShowAbout),
             () => Dispatcher.BeginInvoke(() => OpenDirectory(AppPaths.DataDirectory, "数据目录")),
@@ -331,14 +341,77 @@ internal sealed class DesktopCatWindow : Window
         e.Handled = true;
     }
 
+    private void OpenReminders()
+    {
+        if (_reminderWindow != null) { _reminderWindow.Activate(); return; }
+        _reminderWindow = new ReminderWindow(_settings, () => _reminders.Enqueue("该起来活动一下啦")) { Owner = this };
+        if (_reminderWindow.ShowDialog() == true)
+        {
+            _settings = _reminderWindow.Settings;
+            ShowFeedback("提醒已保存");
+        }
+        _reminderWindow = null;
+    }
+
+    private void StretchCat()
+    {
+        EndPlayMode();
+        HidePersistentFeedback();
+        _stretchUntil = DateTimeOffset.Now.AddSeconds(2.4);
+        _animationPlayer.Play(CatActionId.WakeStretch);
+        _lastAppliedState = CatState.Wake;
+    }
+
+    private bool HandleSchedule(DateTimeOffset now)
+    {
+        var local = now.LocalDateTime;
+        var minute = local.Date.AddHours(local.Hour).AddMinutes(local.Minute);
+        if (_checkedMinute != minute)
+        {
+            _checkedMinute = minute;
+            foreach (var item in _settings.Items.Where(item => item.IsDue(local)))
+                _reminders.Enqueue(item.Text);
+        }
+        if (now < _stretchUntil) return true;
+        if (_stretchUntil != default)
+        {
+            _stretchUntil = default;
+            Apply(_behavior.Start(now));
+        }
+        if (_notice == null)
+        {
+            if (!_reminders.TryDequeue(out _notice)) return false;
+            _approachUntil = now.AddSeconds(30);
+            _holdUntil = default;
+        }
+        if (_holdUntil == default)
+        {
+            if (_autoApproach && now < _approachUntil && Distance(CatCenter, FromDevicePoint(_environment.MouseScreenPosition)) > 90)
+            {
+                WalkToPointerForCodex(_notice, 18);
+                if (_lastAppliedState == CatState.Walk) return true;
+            }
+            _holdUntil = now.AddSeconds(8);
+        }
+        if (now < _holdUntil)
+        {
+            HoldForCodex(_notice);
+            return true;
+        }
+        _notice = null;
+        LeaveCodexOverride(now);
+        return false;
+    }
+
     private void HandleTick(object? sender, EventArgs e)
     {
+        var now = DateTimeOffset.Now;
+        if (!_pointerDown && HandleSchedule(now)) return;
         if (_pointerDown)
         {
             return;
         }
 
-        var now = DateTimeOffset.Now;
         var codexBusy = HandleCodexActivity(now);
         if (_playModeActive)
         {
@@ -552,7 +625,7 @@ internal sealed class DesktopCatWindow : Window
         ShowPersistentFeedback(message);
     }
 
-    private void WalkToPointerForCodex(string message)
+    private void WalkToPointerForCodex(string message, double step = WalkStep)
     {
         EnterCodexOverride();
         var pointer = FromDevicePoint(_environment.MouseScreenPosition);
@@ -574,8 +647,8 @@ internal sealed class DesktopCatWindow : Window
                 _lastAppliedState = CatState.Walk;
             }
 
-            Left = current.X + (((target.X - current.X) / distance) * WalkStep);
-            Top = current.Y + (((target.Y - current.Y) / distance) * WalkStep);
+            Left = current.X + (((target.X - current.X) / distance) * step);
+            Top = current.Y + (((target.Y - current.Y) / distance) * step);
         }
         else if (_lastAppliedState is not CatState.Idle)
         {
@@ -1030,10 +1103,9 @@ internal sealed class DesktopCatWindow : Window
         tellMenu.Items.Add(MenuItem("我家猫在陪我", () => Record(CatEventType.Accompany, CatEventSource.DesktopCatMenu)));
         menu.Items.Add(tellMenu);
         menu.Items.Add(MenuItem("调整作息", OpenBehaviorSettings));
+        menu.Items.Add(MenuItem("伸懒腰", StretchCat));
+        menu.Items.Add(MenuItem("提醒与启动", OpenReminders));
         menu.Items.Add(MenuItem("查看 Codex 用量", ShowUsageWindow));
-        var approach = new MenuItem { Header = "提醒时走向鼠标", IsCheckable = true, IsChecked = _autoApproach };
-        approach.Click += (_, _) => _autoApproach = approach.IsChecked;
-        menu.Items.Add(approach);
         _quietModeMenuItem = MenuItem("安静一会儿", () => SetQuietMode(!_behavior.QuietMode));
         menu.Items.Add(_quietModeMenuItem);
 

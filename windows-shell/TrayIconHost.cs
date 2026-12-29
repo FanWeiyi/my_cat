@@ -16,6 +16,8 @@ internal sealed class TrayIconHost : IDisposable
         Action<CatCore.CatEventType> record,
         Action<bool> setQuietMode,
         Action openBehaviorSettings,
+        Action openReminders,
+        Action stretch,
         Action showChatGptConnection,
         Action openAbout,
         Action openDataDirectory,
@@ -28,6 +30,8 @@ internal sealed class TrayIconHost : IDisposable
         tellMenu.DropDownItems.Add("我家猫在陪我", null, (_, _) => record(CatCore.CatEventType.Accompany));
 
         _menu.Items.Add(tellMenu);
+        _menu.Items.Add("伸懒腰", null, (_, _) => stretch());
+        _menu.Items.Add("提醒与启动", null, (_, _) => openReminders());
         _quietModeItem = new Forms.ToolStripMenuItem("安静模式")
         {
             CheckOnClick = true

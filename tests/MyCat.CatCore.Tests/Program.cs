@@ -3,6 +3,12 @@ using MyCat.CatCore;
 
 var checks = new CatBehaviorChecks();
 checks.Run();
+var monday = new DateTime(2026, 5, 25, 9, 0, 59);
+var morning = DailyReminder.Defaults().First();
+if (!morning.IsDue(monday) || morning.IsDue(monday.AddSeconds(1))
+    || morning.IsDue(monday.AddDays(-1)) || (morning with { Enabled=false }).IsDue(monday)
+    || !(morning with { Weekdays=false }).IsDue(monday.AddDays(-1)))
+    throw new Exception("Reminder schedule mismatch");
 
 internal sealed class CatBehaviorChecks
 {
