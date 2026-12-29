@@ -16,6 +16,7 @@ internal sealed class TrayIconHost : IDisposable
         Action<CatCore.CatEventType> record,
         Action<bool> setQuietMode,
         Action openBehaviorSettings,
+        Action showChatGptConnection,
         Action openAbout,
         Action openDataDirectory,
         Action openLogDirectory,
@@ -40,6 +41,7 @@ internal sealed class TrayIconHost : IDisposable
         };
         _menu.Items.Add(_quietModeItem);
         _menu.Items.Add("行为节奏设置", null, (_, _) => openBehaviorSettings());
+        _menu.Items.Add("ChatGPT 联动状态", null, (_, _) => showChatGptConnection());
         _menu.Items.Add("关于 My Cat", null, (_, _) => openAbout());
         _menu.Items.Add(new Forms.ToolStripSeparator());
         _menu.Items.Add("打开数据目录", null, (_, _) => openDataDirectory());
