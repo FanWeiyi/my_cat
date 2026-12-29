@@ -6,6 +6,8 @@ My Cat 是一只会生活在 Windows 桌面上的小猫。它使用基于真实�
 
 ### ChatGPT / Codex 快速联动
 
+右键小猫选择“查看 Codex 用量”可展开用量窗口，查看窗口时长、剩余比例、重置时间和数据更新时间。提醒时可点击气泡打开 Codex。右键菜单中的“提醒时走向鼠标”可关闭自动靠近。任务完成、失败和审批提醒按事件排队展示。跳转目前打开 Codex 应用，具体会话需要手动选择。联动依赖本地事件格式，长时间没有活动的任务会在两小时后停止显示思考状态。
+
 1. 安装并至少运行一次 ChatGPT 桌面应用中的 Codex/Work 功能，或 Codex CLI。
 2. 启动 My Cat；标准安装无需填写账号、令牌或目录，小猫会自动连接。
 3. 在托盘菜单点击“ChatGPT 联动状态”，可查看检测结果和实际使用的本地目录。
@@ -33,22 +35,13 @@ My Cat 是一只会生活在 Windows 桌面上的小猫。它使用基于真实�
 
 ### 方式一：下载发布包
 
-1. 打开 GitHub Releases 页面。
-2. 下载最新的 `MyCat-v0.6-playtest-win-x64.zip`。
-3. 解压 zip 到任意文件夹。
-4. 推荐先双击运行：
+1. 打开 [GitHub Releases](https://github.com/FanWeiyi/my_cat/releases/latest)。
+2. 在 Assets 中下载 `MyCat-Setup-0.6.2-win-x64.exe`。
+3. 双击安装程序，确认安装后即可启动小猫。
 
-```text
-Install-MyCat.cmd
-```
+适用于 Windows 10/11 x64，无需管理员权限或预装 .NET。安装到 `%LOCALAPPDATA%\Programs\MyCat\0.6.2`，自动创建桌面和开始菜单快捷方式。可在 Windows 设置的“已安装的应用”中卸载 My Cat，卸载会保留用户数据。安装程序尚未签名，Windows 可能显示 SmartScreen 提示，请核对下载来源及发布页的 SHA-256。
 
-这会创建桌面快捷方式和开始菜单快捷方式，并启动 My Cat。你也可以不创建快捷方式，直接双击运行：
-
-```text
-MyCat.WindowsShell.exe
-```
-
-V0.6 Playtest 默认自包含发布包不需要安装 .NET。启动后，小猫会出现在桌面上，右下角托盘也会出现 My Cat 小猫图标。
+如需自行生成安装包，在 Windows 上安装 .NET 9 SDK 后运行 ` .\scripts\package-installer.ps1`。输出位于 `artifacts\installer-0.6.2`。
 
 ### 方式二：从源码运行
 

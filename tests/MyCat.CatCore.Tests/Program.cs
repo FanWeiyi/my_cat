@@ -34,6 +34,7 @@ internal sealed class CatBehaviorChecks
 
     public void Run()
     {
+        AgentActivityChecks();
         StartsSitting();
         PettingInterruptsWalk();
         WalkSettlesBackToIdle();
@@ -72,6 +73,23 @@ internal sealed class CatBehaviorChecks
         PersonalizedArtPackLoadsEveryAction();
         PersonalizedArtPackUsesLongHoldFrames();
         Console.WriteLine("Cat core behavior checks passed.");
+    }
+
+    private void AgentActivityChecks()
+    {
+        var tracker = new AgentActivityTracker();
+        tracker.Observe("a", AgentPhase.Working, _start);
+        tracker.Observe("b", AgentPhase.Working, _start);
+        tracker.Observe("a", AgentPhase.Completed, _start.AddSeconds(1));
+        if (!tracker.Working || tracker.TakeNotice()?.Phase != AgentPhase.Completed) throw new Exception("Independent completion failed");
+        tracker.Observe("b", AgentPhase.NeedsApproval, _start.AddSeconds(2));
+        tracker.Observe("b", AgentPhase.NeedsApproval, _start.AddSeconds(3));
+        if (!tracker.NeedsApproval || tracker.TakeNotice()?.Phase != AgentPhase.NeedsApproval || tracker.TakeNotice() is not null) throw new Exception("Approval deduplication failed");
+        tracker.Observe("b", AgentPhase.Failed, _start.AddSeconds(4));
+        if (tracker.TakeNotice()?.Phase != AgentPhase.Failed) throw new Exception("Failure notice missing");
+        tracker.Observe("c", AgentPhase.Working, _start);
+        tracker.Expire(_start.AddHours(3), TimeSpan.FromHours(2));
+        if (tracker.Working || tracker.TakeNotice() is not null) throw new Exception("Stale session expiry failed");
     }
 
     private void StartsSitting()

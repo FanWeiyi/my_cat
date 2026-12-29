@@ -55,7 +55,10 @@ internal sealed class DesktopCatWindow : Window
     private readonly CatAnimationPlayer _animationPlayer;
     private readonly CatAnimationCatalog _animationCatalog;
     private readonly CatBehaviorController _behavior = new();
-    private readonly CodexActivityMonitor _codexActivity = new();
+    private readonly AgentSessionMonitor _codexActivity = new();
+    private AgentNotice? _agentNotice;
+    private bool _autoApproach = true;
+    private Window? _usageWindow;
     private readonly ContextMenu _catMenu;
     private readonly DesktopEnvironmentService _environment = new();
     private readonly JsonCatEventStore _eventStore = new(AppPaths.EventStorePath);
@@ -126,6 +129,12 @@ internal sealed class DesktopCatWindow : Window
         _catMenu = CreateCatMenu();
         _sprite.ContextMenu = _catMenu;
         _feedbackBubble = CreateFeedbackBubble();
+        _feedbackBubble.MouseLeftButtonDown += (_, e) =>
+        {
+            if (_agentNotice is null) return;
+            OpenCodex();
+            e.Handled = true;
+        };
         Content = CreateCatSurface();
         _trayIcon = new TrayIconHost(
             eventType => Dispatcher.BeginInvoke(() => Record(eventType, CatEventSource.TrayMenu)),
@@ -190,7 +199,6 @@ internal sealed class DesktopCatWindow : Window
         AppLogger.Log("WindowClosed");
         _tickTimer.Stop();
         _feedbackTimer.Stop();
-        _codexActivity.Dispose();
         CloseToyWindow();
         _animationPlayer.Dispose();
         _trayIcon.Dispose();
@@ -331,14 +339,15 @@ internal sealed class DesktopCatWindow : Window
         }
 
         var now = DateTimeOffset.Now;
-        if (HandleCodexActivity(now))
-        {
-            return;
-        }
-
+        var codexBusy = HandleCodexActivity(now);
         if (_playModeActive)
         {
             HandlePlayTick(now);
+            return;
+        }
+
+        if (codexBusy)
+        {
             return;
         }
 
@@ -399,9 +408,47 @@ internal sealed class DesktopCatWindow : Window
         if (now >= _nextCodexPollAt)
         {
             _nextCodexPollAt = now + CodexPollInterval;
-            var snapshot = _codexActivity.Poll();
-            _codexUsage = snapshot.Usage;
-            UpdateCodexState(snapshot.State, now);
+            _codexActivity.Poll(now);
+            var state = !_codexActivity.IsAvailable ? CodexActivityState.Unavailable
+                : _codexActivity.NeedsApproval ? CodexActivityState.NeedsApproval
+                : _codexActivity.Working ? CodexActivityState.Working : CodexActivityState.Idle;
+            _codexUsage = _codexActivity.Usage is { PrimaryUsed: { } used } usage
+                ? new CodexUsageSnapshot((int)Math.Round(100 - used), usage.PrimaryReset,
+                    usage.SecondaryUsed is { } secondary ? (int)Math.Round(100 - secondary) : null, usage.SecondaryReset)
+                : null;
+            UpdateCodexState(state, now);
+            if (_agentNotice is null && _codexActivity.TakeNotice() is { } notice)
+            {
+                _agentNotice = notice;
+                _codexCompletionReminderActive = true;
+                _codexCompletionReminderEndsAt = now + CodexCompletionReminderDuration;
+                EnterCodexOverride();
+            }
+        }
+
+        if (_codexCompletionReminderActive && _agentNotice is { } currentNotice)
+        {
+            if (now < _codexCompletionReminderEndsAt)
+            {
+                var message = currentNotice.Phase switch
+                {
+                    AgentPhase.Failed => "任务出错了",
+                    AgentPhase.NeedsApproval => "需要你批准一下",
+                    _ => CreateCodexCompletionMessage()
+                };
+                if (_autoApproach) WalkToPointerForCodex(message); else HoldForCodex(message);
+                return true;
+            }
+            _agentNotice = null;
+            _codexCompletionReminderActive = false;
+            LeaveCodexOverride(now);
+        }
+
+        // Poll even while playing, but leave the cat's animation and movement to play.
+        // Approval and completion notices above still take precedence.
+        if (_playModeActive && _codexState is not CodexActivityState.NeedsApproval)
+        {
+            return false;
         }
 
         if (_codexState is CodexActivityState.Working)
@@ -412,7 +459,7 @@ internal sealed class DesktopCatWindow : Window
 
         if (_codexState is CodexActivityState.NeedsApproval)
         {
-            WalkToPointerForCodex("需要你批准一下");
+            if (_autoApproach) WalkToPointerForCodex("需要你批准一下"); else HoldForCodex("需要你批准一下");
             return true;
         }
 
@@ -444,7 +491,7 @@ internal sealed class DesktopCatWindow : Window
 
         if (state is CodexActivityState.Working)
         {
-            _codexCompletionReminderActive = false;
+            if (_agentNotice is null) _codexCompletionReminderActive = false;
             EnterCodexOverride();
             HoldForCodex("正在陪你思考…");
             return;
@@ -455,16 +502,6 @@ internal sealed class DesktopCatWindow : Window
             _codexCompletionReminderActive = false;
             EnterCodexOverride();
             WalkToPointerForCodex("需要你批准一下");
-            return;
-        }
-
-        if (state is CodexActivityState.Idle
-            && previous is CodexActivityState.Working or CodexActivityState.NeedsApproval)
-        {
-            EnterCodexOverride();
-            _codexCompletionReminderActive = true;
-            _codexCompletionReminderEndsAt = now + CodexCompletionReminderDuration;
-            WalkToPointerForCodex(CreateCodexCompletionMessage());
             return;
         }
 
@@ -560,6 +597,46 @@ internal sealed class DesktopCatWindow : Window
             ? $" · 本周 {weekly}%"
             : string.Empty;
         return $"对话完成啦{Environment.NewLine}5小时剩余 {usage.PrimaryRemainingPercent}%{secondary}";
+    }
+
+    private void ShowUsageWindow()
+    {
+        if (_usageWindow is { IsVisible: true }) { _usageWindow.Activate(); return; }
+        var panel = new StackPanel { Margin = new Thickness(18) };
+        panel.Children.Add(new TextBlock { Text = "Codex 用量", FontSize = 20, FontWeight = FontWeights.SemiBold });
+        var usage = _codexActivity.Usage;
+        void AddWindow(double? used, int? minutes, DateTimeOffset? reset)
+        {
+            if (used is null) return;
+            var label = minutes is 300 ? "5 小时" : minutes is 10080 ? "每周" : minutes is { } m ? $"{m} 分钟" : "用量窗口";
+            var remaining = Math.Clamp(100 - used.Value, 0, 100);
+            panel.Children.Add(new TextBlock { Text = $"{label}剩余 {remaining:0}%", Margin = new Thickness(0, 12, 0, 4) });
+            panel.Children.Add(new System.Windows.Controls.ProgressBar { Minimum = 0, Maximum = 100, Value = remaining, Height = 10 });
+            if (reset is { } time) panel.Children.Add(new TextBlock { Text = $"重置 {time.ToLocalTime():MM-dd HH:mm}", Margin = new Thickness(0, 3, 0, 0) });
+        }
+        if (usage is null) panel.Children.Add(new TextBlock { Text = "暂无用量数据，请先运行 Codex 任务。", Margin = new Thickness(0, 12, 0, 0) });
+        else
+        {
+            AddWindow(usage.PrimaryUsed, usage.PrimaryMinutes, usage.PrimaryReset);
+            AddWindow(usage.SecondaryUsed, usage.SecondaryMinutes, usage.SecondaryReset);
+            var stale = DateTimeOffset.Now - usage.ObservedAt > TimeSpan.FromMinutes(15);
+            panel.Children.Add(new TextBlock { Text = $"{(stale ? "数据可能过期 · " : "更新于 ")}{usage.ObservedAt.ToLocalTime():MM-dd HH:mm}", Margin = new Thickness(0, 12, 0, 0) });
+        }
+        panel.Children.Add(new TextBlock { Text = $"状态 · {_codexState}", Margin = new Thickness(0, 8, 0, 0) });
+        var open = new System.Windows.Controls.Button { Content = "打开 Codex", Margin = new Thickness(0, 12, 0, 0) };
+        open.Click += (_, _) => OpenCodex();
+        panel.Children.Add(open);
+        _usageWindow = new Window { Title = "My Cat · Codex 用量", Width = 280, SizeToContent = SizeToContent.Height,
+            Content = panel, WindowStartupLocation = WindowStartupLocation.CenterScreen, ShowInTaskbar = false };
+        _usageWindow.Closed += (_, _) => _usageWindow = null;
+        _usageWindow.Show();
+    }
+
+    private void OpenCodex()
+    {
+        try { Process.Start(new ProcessStartInfo("codex://launch") { UseShellExecute = true }); }
+        catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException)
+        { ShowFeedback("无法打开 Codex"); }
     }
 
     private void Apply(CatActionTransition transition)
@@ -747,6 +824,8 @@ internal sealed class DesktopCatWindow : Window
         }
 
         _playModeActive = true;
+        // Allow a deliberate play request while the agent is working.
+        _codexOverrideActive = false;
         _playEndsAt = now + PlayDuration;
         EnsureToyWindow();
         UpdateToyPosition();
@@ -951,6 +1030,10 @@ internal sealed class DesktopCatWindow : Window
         tellMenu.Items.Add(MenuItem("我家猫在陪我", () => Record(CatEventType.Accompany, CatEventSource.DesktopCatMenu)));
         menu.Items.Add(tellMenu);
         menu.Items.Add(MenuItem("调整作息", OpenBehaviorSettings));
+        menu.Items.Add(MenuItem("查看 Codex 用量", ShowUsageWindow));
+        var approach = new MenuItem { Header = "提醒时走向鼠标", IsCheckable = true, IsChecked = _autoApproach };
+        approach.Click += (_, _) => _autoApproach = approach.IsChecked;
+        menu.Items.Add(approach);
         _quietModeMenuItem = MenuItem("安静一会儿", () => SetQuietMode(!_behavior.QuietMode));
         menu.Items.Add(_quietModeMenuItem);
 
@@ -989,7 +1072,7 @@ internal sealed class DesktopCatWindow : Window
             Padding = new Thickness(10, 4, 10, 4),
             Child = _feedbackText,
             Visibility = Visibility.Collapsed,
-            IsHitTestVisible = false
+            IsHitTestVisible = true
         };
     }
 
