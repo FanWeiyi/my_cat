@@ -78,6 +78,7 @@ internal sealed class CatBehaviorChecks
         DefaultBehaviorDurationsKeepIdleAndRestCalm();
         PersonalizedArtPackLoadsEveryAction();
         PersonalizedArtPackUsesLongHoldFrames();
+        PersonalizedArtPackAlignsInteractivePoses();
         Console.WriteLine("Cat core behavior checks passed.");
     }
 
@@ -687,6 +688,29 @@ internal sealed class CatBehaviorChecks
         Expect(idle.Frames[8].Duration < TimeSpan.FromMilliseconds(200), "Idle blink should not pause on frame 8.");
         Expect(sleep.Frames[0].Duration == TimeSpan.FromSeconds(30), "Sleep should breathe occasionally without frequent motion.");
         Expect(sleep.Frames[1].Duration == TimeSpan.FromMilliseconds(1000), "Sleep breath frames should be slow and brief.");
+    }
+
+    private static void PersonalizedArtPackAlignsInteractivePoses()
+    {
+        var catalog = new CatAnimationCatalog();
+        foreach (var action in new[] { CatActionId.MouseNotice, CatActionId.MouseTrackLeft,
+                     CatActionId.MouseTrackRight, CatActionId.MouseTrackUp, CatActionId.MouseTrackDown })
+        {
+            Expect(catalog.Get(action).Frames.All(frame => frame.GroundY.HasValue),
+                $"Every {action} frame should have a ground anchor.");
+        }
+
+        foreach (var action in new[] { CatActionId.WalkSlow, CatActionId.PlayChase })
+        {
+            var left = catalog.Get(action, true);
+            var right = catalog.Get(action, false);
+            Expect(left.WalkCycle is { Count: > 1 } && left.WalkCycle.Count == right.WalkCycle?.Count,
+                $"Both directions of {action} must have matching stride phases.");
+        }
+
+        var ready = catalog.Get(CatActionId.PlayReady);
+        Expect(ready.Frames.All(frame => frame.Scale == 1 && frame.GroundY is >= 431 and <= 433),
+            "Play ready frames should retain their original proportions and share the sitting baseline.");
     }
 
     private static void Expect(bool condition, string message)

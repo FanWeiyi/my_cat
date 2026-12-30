@@ -58,6 +58,8 @@
       "direction": "left",
       "directory": "walk_slow_left",
       "loop": true,
+      "groundY": [406, 406, 407, 407, 407, 406, 406, 406, 407, 407, 407, 406, 407, 407, 406, 407],
+      "walkCycle": [7, 1, 6, 11, 12, 15, 0, 8],
       "frameDurationMilliseconds": 120
     },
     {
@@ -65,6 +67,8 @@
       "direction": "right",
       "directory": "walk_slow_right",
       "loop": true,
+      "groundY": [444, 444, 444, 443, 444, 444, 443, 443, 444, 443, 443, 444, 443, 444, 444, 443],
+      "walkCycle": [0, 2, 5, 10, 6, 9, 8, 7],
       "frameDurationMilliseconds": 120
     },
     {
@@ -113,42 +117,49 @@
       "actionId": "mouse_notice",
       "directory": "mouse_notice",
       "loop": false,
+      "groundY": [480, 480, 480, 480, 480, 480, 480, 480, 480, 480, 480, 480, 480, 480, 480, 480],
       "frameDurationMilliseconds": 140
     },
     {
       "actionId": "mouse_track",
       "directory": "mouse_track",
       "loop": false,
+      "groundY": [480, 480, 480, 480, 480, 480, 480, 480, 480, 480, 480, 480, 480, 480, 480, 480],
       "frameDurationMilliseconds": 130
     },
     {
       "actionId": "mouse_track_left",
       "directory": "mouse_track_left",
       "loop": false,
+      "groundY": [425, 431, 433, 433, 433, 430, 432, 428, 423, 431, 432, 432, 422, 433, 433, 433],
       "frameDurationMilliseconds": 130
     },
     {
       "actionId": "mouse_track_right",
       "directory": "mouse_track_right",
       "loop": false,
+      "groundY": [480, 480, 480, 480, 480, 480, 480, 480, 480, 480, 480, 480, 480, 480, 480, 480],
       "frameDurationMilliseconds": 130
     },
     {
       "actionId": "mouse_track_up",
       "directory": "mouse_track_up",
       "loop": false,
+      "groundY": [433, 433, 433, 433, 433, 433, 433, 433, 433, 433, 433, 433, 433, 433, 433, 433],
       "frameDurationMilliseconds": 130
     },
     {
       "actionId": "mouse_track_down",
       "directory": "mouse_track_down",
       "loop": false,
+      "groundY": [430, 428, 430, 428, 398, 393, 389, 387, 380, 382, 383, 389, 389, 389, 429, 433],
       "frameDurationMilliseconds": 130
     },
     {
       "actionId": "play_ready",
       "directory": "play_ready",
       "loop": false,
+      "groundY": [433, 432, 432, 432, 432, 432, 432, 431, 432, 432, 432, 433, 431, 432, 432, 433],
       "frameDurationMilliseconds": 100
     },
     {
@@ -156,6 +167,8 @@
       "direction": "left",
       "directory": "play_chase_left",
       "loop": true,
+      "groundY": [443, 444, 445, 445, 446, 446, 444, 443, 443, 441, 440, 440, 439, 440, 441, 441],
+      "walkCycle": [0, 2, 5, 10, 6, 9, 8, 7],
       "frameDurationMilliseconds": 70
     },
     {
@@ -163,6 +176,8 @@
       "direction": "right",
       "directory": "play_chase_right",
       "loop": true,
+      "groundY": [443, 444, 445, 445, 446, 446, 444, 443, 443, 441, 440, 440, 439, 440, 441, 441],
+      "walkCycle": [0, 2, 5, 10, 6, 9, 8, 7],
       "frameDurationMilliseconds": 70
     },
     {

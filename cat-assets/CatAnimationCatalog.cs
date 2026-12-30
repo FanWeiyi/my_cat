@@ -47,10 +47,12 @@ public sealed class CatAnimationCatalog
                     ?? clip.FrameDurationMilliseconds;
                 return new CatFrame(
                     Path.Combine(clipRoot, $"frame_{index:000}.png"),
-                    TimeSpan.FromMilliseconds(durationMilliseconds));
+                    TimeSpan.FromMilliseconds(durationMilliseconds),
+                    clip.GroundY?[index],
+                    clip.FrameScales?[index] ?? 1);
             })
             .ToArray();
 
-        return new CatAnimationClip(new CatActionId(clip.ActionId), clip.Loop, frames);
+        return new CatAnimationClip(new CatActionId(clip.ActionId), clip.Loop, frames, clip.WalkCycle);
     }
 }

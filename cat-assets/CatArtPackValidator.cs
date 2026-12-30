@@ -121,6 +121,24 @@ public static class CatArtPackValidator
             }
         }
 
+        if (clip.FrameScales is { } scales && (scales.Count != ExpectedFrameCount
+            || scales.Any(scale => !double.IsFinite(scale) || scale <= 0 || scale > 1)))
+        {
+            throw new InvalidDataException($"The '{ClipKey(clip)}' clip has invalid frame scales.");
+        }
+
+        if (clip.WalkCycle is { } cycle && (cycle.Count < 2
+            || cycle.Any(index => index < 0 || index >= ExpectedFrameCount)))
+        {
+            throw new InvalidDataException($"The '{ClipKey(clip)}' clip has invalid walk frames.");
+        }
+
+        if (clip.GroundY is { } ground && (ground.Count != ExpectedFrameCount
+            || ground.Any(y => y < 0 || y >= ExpectedCanvasSize)))
+        {
+            throw new InvalidDataException($"The '{ClipKey(clip)}' clip has invalid ground coordinates.");
+        }
+
         var clipRoot = ResolveClipRoot(packRoot, clip.Directory);
         if (!Directory.Exists(clipRoot))
         {

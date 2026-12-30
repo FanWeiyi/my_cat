@@ -13,7 +13,8 @@ internal static class Program
         {
             var root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs", "MyCat");
             Directory.CreateDirectory(root);
-            var destination = Path.Combine(root, "0.6.2");
+            var version = Assembly.GetExecutingAssembly().GetName().Version!.ToString(3);
+            var destination = Path.Combine(root, version);
             if (!Directory.Exists(destination))
             {
                 var stage = Path.Combine(root, Guid.NewGuid().ToString("N"));
@@ -38,7 +39,7 @@ internal static class Program
             }
             using var key = Microsoft.Win32.Registry.CurrentUser.CreateSubKey(@"Software\Microsoft\Windows\CurrentVersion\Uninstall\MyCat");
             key.SetValue("DisplayName", "My Cat");
-            key.SetValue("DisplayVersion", "0.6.2");
+            key.SetValue("DisplayVersion", version);
             key.SetValue("UninstallString", $"powershell.exe -NoProfile -ExecutionPolicy Bypass -File \"{Path.Combine(destination, "Uninstall-MyCat.ps1")}\"");
             Process.Start(new ProcessStartInfo(exe) { WorkingDirectory = destination, UseShellExecute = true });
         }

@@ -1,7 +1,7 @@
 param([string]$Payload = (Join-Path $PSScriptRoot 'MyCat-payload.zip'))
 $ErrorActionPreference = 'Stop'
 $base = Join-Path $env:LOCALAPPDATA 'Programs\MyCat'
-$version = '0.6.2'
+$version = '0.6.3'
 $destination = Join-Path $base $version
 $stage = Join-Path $base ([Guid]::NewGuid().ToString('N'))
 try {

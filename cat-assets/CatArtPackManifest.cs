@@ -44,4 +44,10 @@ public sealed class CatArtPackClipManifest
     public int FrameDurationMilliseconds { get; init; }
 
     public IReadOnlyList<int>? FrameDurationsMilliseconds { get; init; }
+
+    public IReadOnlyList<int>? GroundY { get; init; }
+
+    public IReadOnlyList<int>? WalkCycle { get; init; }
+
+    public IReadOnlyList<double>? FrameScales { get; init; }
 }

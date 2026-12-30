@@ -2,7 +2,7 @@ $ErrorActionPreference = 'Stop'
 $answer = (New-Object -ComObject WScript.Shell).Popup('Uninstall My Cat? Local settings will be kept.', 0, 'My Cat', 4)
 if ($answer -ne 6) { exit }
 $root = Join-Path $env:LOCALAPPDATA 'Programs\MyCat'
-$expected = Join-Path $root '0.6.2'
+$expected = Join-Path $root '0.6.3'
 if ([IO.Path]::GetFullPath($PSScriptRoot) -ne [IO.Path]::GetFullPath($expected)) { throw 'Unexpected installation path.' }
 Get-Process -Name MyCat.WindowsShell -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq (Join-Path $expected 'MyCat.WindowsShell.exe') } | Stop-Process
 $desktopLink = Join-Path ([Environment]::GetFolderPath('DesktopDirectory')) 'My Cat.lnk'

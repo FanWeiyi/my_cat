@@ -23,6 +23,10 @@ internal sealed class DesktopCatWindow : Window
 {
     private const double SafeMargin = 18;
     private const double WalkStep = 5.6;
+    private static readonly TimeSpan NormalTick = TimeSpan.FromMilliseconds(120);
+    private static readonly TimeSpan MovementTick = TimeSpan.FromMilliseconds(20);
+    private long _lastTick;
+    private double _movementScale = 1;
     private const double DragStartThreshold = 8;
     private const double DragHeadAnchorY = 28;
     private const double CatFootAnchorInset = 8;
@@ -161,7 +165,7 @@ internal sealed class DesktopCatWindow : Window
         };
         _tickTimer = new DispatcherTimer(DispatcherPriority.Background)
         {
-            Interval = TimeSpan.FromMilliseconds(120)
+            Interval = NormalTick
         };
 
         Loaded += HandleLoaded;
@@ -405,7 +409,18 @@ internal sealed class DesktopCatWindow : Window
 
     private void HandleTick(object? sender, EventArgs e)
     {
-        var now = DateTimeOffset.Now;
+        var timestamp = Stopwatch.GetTimestamp();
+        _movementScale = Math.Min(1, Stopwatch.GetElapsedTime(_lastTick, timestamp).TotalMilliseconds
+            / NormalTick.TotalMilliseconds);
+        _lastTick = timestamp;
+        UpdateBehavior(DateTimeOffset.Now);
+        var moving = !_pointerDown && _lastAppliedState is (CatState.Walk or CatState.WindowAvoid or CatState.PlayChase);
+        var interval = moving ? MovementTick : NormalTick;
+        if (_tickTimer.Interval != interval) _tickTimer.Interval = interval;
+    }
+
+    private void UpdateBehavior(DateTimeOffset now)
+    {
         if (!_pointerDown && HandleSchedule(now)) return;
         if (_pointerDown)
         {
@@ -647,8 +662,10 @@ internal sealed class DesktopCatWindow : Window
                 _lastAppliedState = CatState.Walk;
             }
 
-            Left = current.X + (((target.X - current.X) / distance) * step);
-            Top = current.Y + (((target.Y - current.Y) / distance) * step);
+            step *= _movementScale;
+            MoveCat(new Point(
+                current.X + (target.X - current.X) / distance * step,
+                current.Y + (target.Y - current.Y) / distance * step));
         }
         else if (_lastAppliedState is not CatState.Idle)
         {
@@ -748,12 +765,23 @@ internal sealed class DesktopCatWindow : Window
             PickWalkTarget(transition.StartedAt);
         }
 
-        if (transition.State is not CatState.MouseTrack && _walkTarget.X != Left)
+        if (transition.State == CatState.PlayReady)
+        {
+            _sprite.FacingLeft = _toyPosition.X < CatCenter.X;
+        }
+        else if (transition.State is (CatState.Walk or CatState.WindowAvoid) && _walkTarget.X != Left)
         {
             _sprite.FacingLeft = _walkTarget.X < Left;
         }
 
-        _animationPlayer.Play(transition.ActionId);
+        if (transition.State == CatState.PlayReady)
+        {
+            _animationPlayer.PrepareToPlay(previousState);
+        }
+        else
+        {
+            _animationPlayer.Play(transition.State == CatState.WindowAvoid ? CatActionId.WalkSlow : transition.ActionId);
+        }
         _lastAppliedState = transition.State;
     }
 
@@ -899,7 +927,6 @@ internal sealed class DesktopCatWindow : Window
         _playModeActive = true;
         // Allow a deliberate play request while the agent is working.
         _codexOverrideActive = false;
-        _playEndsAt = now + PlayDuration;
         EnsureToyWindow();
         UpdateToyPosition();
         Apply(transition);
@@ -925,10 +952,11 @@ internal sealed class DesktopCatWindow : Window
 
         if (_behavior.Current?.State is CatState.PlayReady)
         {
-            var transition = _behavior.Advance(now);
-            if (transition is not null)
+            UpdateToyFacing();
+            if (_animationPlayer.Finished)
             {
-                Apply(transition);
+                _playEndsAt = now + PlayDuration;
+                Apply(_behavior.ChaseToy(now));
             }
 
             return;
@@ -1031,6 +1059,17 @@ internal sealed class DesktopCatWindow : Window
             Math.Clamp(candidate.Y, screen.Top + half, screen.Bottom - half));
     }
 
+    private void UpdateToyFacing()
+    {
+        var offset = _toyPosition.X - CatCenter.X;
+        if (Math.Abs(offset) < ToyWindowSize / 4) return;
+        var facingLeft = offset < 0;
+        if (_sprite.FacingLeft == facingLeft) return;
+
+        _sprite.FacingLeft = facingLeft;
+        _animationPlayer.RefreshFacing();
+    }
+
     private void MoveTowardToy()
     {
         var current = new Point(Left, Top);
@@ -1040,25 +1079,27 @@ internal sealed class DesktopCatWindow : Window
         var deltaX = target.X - current.X;
         var deltaY = target.Y - current.Y;
         var distance = Distance(current, target);
-        var facingLeft = _toyPosition.X < CatCenter.X;
-        if (_sprite.FacingLeft != facingLeft)
-        {
-            _sprite.FacingLeft = facingLeft;
-            _animationPlayer.RefreshFacing();
-        }
+        UpdateToyFacing();
 
-        if (distance <= PlayStep)
+        var step = PlayStep * _movementScale;
+        if (distance <= step)
         {
-            Left = target.X;
-            Top = target.Y;
+            MoveCat(target);
             return;
         }
 
         var candidate = ClampToDragPosition(new Point(
-            current.X + ((deltaX / distance) * PlayStep),
-            current.Y + ((deltaY / distance) * PlayStep)));
-        Left = candidate.X;
-        Top = candidate.Y;
+            current.X + ((deltaX / distance) * step),
+            current.Y + ((deltaY / distance) * step)));
+        MoveCat(candidate);
+    }
+
+    private void MoveCat(Point target)
+    {
+        var distance = Distance(new Point(Left, Top), target);
+        Left = target.X;
+        Top = target.Y;
+        _animationPlayer.AdvanceWalk(distance);
     }
 
     private Point CatCenter => new(Left + (Width / 2), Top + (Height / 2));
@@ -1610,24 +1651,27 @@ internal sealed class DesktopCatWindow : Window
         var deltaY = _walkTarget.Y - current.Y;
         var distance = Distance(current, _walkTarget);
 
-        if (distance <= WalkStep)
+        var step = WalkStep * _movementScale;
+        if (distance <= step)
         {
-            Left = _walkTarget.X;
-            Top = _walkTarget.Y;
+            MoveCat(_walkTarget);
             return true;
         }
 
-        _sprite.FacingLeft = deltaX < 0;
+        if (deltaX != 0 && _sprite.FacingLeft != (deltaX < 0))
+        {
+            _sprite.FacingLeft = deltaX < 0;
+            _animationPlayer.RefreshFacing();
+        }
         var candidate = ClampWalkPosition(new Point(
-            current.X + ((deltaX / distance) * WalkStep),
-            current.Y + ((deltaY / distance) * WalkStep)));
+            current.X + ((deltaX / distance) * step),
+            current.Y + ((deltaY / distance) * step)));
         if (candidate == current)
         {
             return true;
         }
 
-        Left = candidate.X;
-        Top = candidate.Y;
+        MoveCat(candidate);
         return false;
     }
 
@@ -1864,8 +1908,17 @@ internal sealed class DesktopCatWindow : Window
             return fallback;
         }
 
-        if (Math.Abs(dx) >= Math.Abs(dy))
+        var horizontal = Math.Abs(dx);
+        var vertical = Math.Abs(dy);
+        var wasHorizontal = fallback == CatActionId.MouseTrackLeft || fallback == CatActionId.MouseTrackRight;
+        if (deadZone == MouseTrackDeadZone && Math.Abs(horizontal - vertical) < 12)
         {
+            return fallback;
+        }
+
+        if (horizontal >= vertical)
+        {
+            if (wasHorizontal && horizontal < deadZone) return fallback;
             _sprite.FacingLeft = dx < 0;
             return dx < 0 ? CatActionId.MouseTrackLeft : CatActionId.MouseTrackRight;
         }
