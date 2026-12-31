@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
@@ -22,6 +23,10 @@ internal sealed class DesktopCatWindow : Window
 {
     private const double SafeMargin = 18;
     private const double WalkStep = 5.6;
+    private static readonly TimeSpan NormalTick = TimeSpan.FromMilliseconds(120);
+    private static readonly TimeSpan MovementTick = TimeSpan.FromMilliseconds(20);
+    private long _lastTick;
+    private double _movementScale = 1;
     private const double DragStartThreshold = 8;
     private const double DragHeadAnchorY = 28;
     private const double CatFootAnchorInset = 8;
@@ -34,7 +39,12 @@ internal sealed class DesktopCatWindow : Window
     private const double MouseTrackInitialDeadZone = 3;
     private const double WindowEdgeAwarenessDistance = 54;
     private const double TaskbarMouseExitDistance = 72;
+    private const double PlayStep = 14.0;
+    private const double CatchDistance = 58;
+    private const double ToyWindowSize = 48;
+    private const int VkRButton = 0x02;
     private static readonly TimeSpan DragPlacementMemory = TimeSpan.FromMinutes(3);
+    private static readonly TimeSpan PlayDuration = TimeSpan.FromSeconds(20);
     private static readonly TimeSpan MouseNoticeCooldown = TimeSpan.FromSeconds(18);
     private static readonly TimeSpan WindowVisitCooldown = TimeSpan.FromMinutes(3);
     private static readonly TimeSpan WindowVisitRetry = TimeSpan.FromSeconds(40);
@@ -44,8 +54,23 @@ internal sealed class DesktopCatWindow : Window
     private static readonly TimeSpan IdleMouseGlanceMinimumDelay = TimeSpan.FromSeconds(12);
     private static readonly TimeSpan IdleMouseGlanceRandomDelay = TimeSpan.FromSeconds(16);
     private static readonly TimeSpan IdleMouseGlanceDuration = TimeSpan.FromSeconds(3);
+    private static readonly TimeSpan CodexPollInterval = TimeSpan.FromMilliseconds(500);
+    private static readonly TimeSpan CodexCompletionReminderDuration = TimeSpan.FromSeconds(8);
     private readonly CatAnimationPlayer _animationPlayer;
+    private readonly CatAnimationCatalog _animationCatalog;
     private readonly CatBehaviorController _behavior = new();
+    private readonly AgentSessionMonitor _codexActivity = new();
+    private AgentNotice? _agentNotice;
+    private ReminderSettings _settings = ReminderSettings.Load();
+    private bool _autoApproach => _settings.Approach;
+    private readonly Queue<string> _reminders = new();
+    private DateTime _checkedMinute;
+    private string? _notice;
+    private DateTimeOffset _approachUntil;
+    private DateTimeOffset _holdUntil;
+    private DateTimeOffset _stretchUntil;
+    private ReminderWindow? _reminderWindow;
+    private Window? _usageWindow;
     private readonly ContextMenu _catMenu;
     private readonly DesktopEnvironmentService _environment = new();
     private readonly JsonCatEventStore _eventStore = new(AppPaths.EventStorePath);
@@ -64,6 +89,7 @@ internal sealed class DesktopCatWindow : Window
     private CatInteractionMetrics _metrics = CatInteractionMetrics.Empty;
     private BehaviorSettingsWindow? _behaviorSettingsWindow;
     private MenuItem? _quietModeMenuItem;
+    private MenuItem? _playMenuItem;
     private Point _dragPointerOffset;
     private Point _dragStartScreen;
     private Point _walkTarget;
@@ -75,15 +101,26 @@ internal sealed class DesktopCatWindow : Window
     private DateTimeOffset _nextTaskbarInterestAt;
     private DateTimeOffset _nextIdleMouseGlanceAt = DateTimeOffset.MaxValue;
     private DateTimeOffset _dragHoldAt;
+    private DateTimeOffset _playEndsAt;
     private DateTimeOffset? _idleMouseGlanceEndsAt;
+    private DateTimeOffset _nextCodexPollAt;
+    private DateTimeOffset _codexCompletionReminderEndsAt;
     private DesktopWindowSnapshot? _lastForegroundWindow;
     private CatActionId _mouseTrackActionId = CatActionId.MouseTrackRight;
+    private ToyCursorWindow? _toyWindow;
+    private Point _toyPosition;
     private bool _pointerDown;
     private bool _dragging;
+    private bool _playModeActive;
     private bool _pendingMouseTrackAfterPet;
     private bool _idleMouseGlanceActive;
     private bool _walkEndMouseGlancePending;
     private bool _currentIdleMouseGlanceFromWalkEnd;
+    private bool _persistentFeedback;
+    private bool _codexOverrideActive;
+    private bool _codexCompletionReminderActive;
+    private CodexActivityState _codexState = CodexActivityState.Unavailable;
+    private CodexUsageSnapshot? _codexUsage;
     private CatState? _lastAppliedState;
     private WalkPurpose _walkPurpose = WalkPurpose.Roam;
 
@@ -99,15 +136,25 @@ internal sealed class DesktopCatWindow : Window
         ShowInTaskbar = false;
         Topmost = true;
 
-        _animationPlayer = new CatAnimationPlayer(CreateAnimationCatalog(), _sprite);
+        _animationCatalog = CreateAnimationCatalog();
+        _animationPlayer = new CatAnimationPlayer(_animationCatalog, _sprite);
         _catMenu = CreateCatMenu();
         _sprite.ContextMenu = _catMenu;
         _feedbackBubble = CreateFeedbackBubble();
+        _feedbackBubble.MouseLeftButtonDown += (_, e) =>
+        {
+            if (_agentNotice is null) return;
+            OpenCodex();
+            e.Handled = true;
+        };
         Content = CreateCatSurface();
         _trayIcon = new TrayIconHost(
             eventType => Dispatcher.BeginInvoke(() => Record(eventType, CatEventSource.TrayMenu)),
             enabled => Dispatcher.BeginInvoke(() => SetQuietMode(enabled)),
             () => Dispatcher.BeginInvoke(OpenBehaviorSettings),
+            () => Dispatcher.BeginInvoke(OpenReminders),
+            () => Dispatcher.BeginInvoke(StretchCat),
+            () => Dispatcher.BeginInvoke(ShowChatGptConnection),
             () => Dispatcher.BeginInvoke(ShowAbout),
             () => Dispatcher.BeginInvoke(() => OpenDirectory(AppPaths.DataDirectory, "数据目录")),
             () => Dispatcher.BeginInvoke(() => OpenDirectory(AppPaths.LogDirectory, "日志目录")),
@@ -118,7 +165,7 @@ internal sealed class DesktopCatWindow : Window
         };
         _tickTimer = new DispatcherTimer(DispatcherPriority.Background)
         {
-            Interval = TimeSpan.FromMilliseconds(120)
+            Interval = NormalTick
         };
 
         Loaded += HandleLoaded;
@@ -129,6 +176,7 @@ internal sealed class DesktopCatWindow : Window
         _sprite.MouseLeftButtonUp += HandleCatPointerUp;
         _sprite.MouseMove += HandleCatPointerMove;
         _sprite.MouseEnter += HandleCatMouseEnter;
+        _sprite.PreviewMouseRightButtonDown += HandleCatRightButtonDown;
     }
 
     private static CatAnimationCatalog CreateAnimationCatalog()
@@ -165,12 +213,20 @@ internal sealed class DesktopCatWindow : Window
         AppLogger.Log("WindowClosed");
         _tickTimer.Stop();
         _feedbackTimer.Stop();
+        CloseToyWindow();
         _animationPlayer.Dispose();
         _trayIcon.Dispose();
     }
 
     private void HandleCatPointerDown(object sender, MouseButtonEventArgs e)
     {
+        if (_playModeActive)
+        {
+            StopPlayWithMiss(DateTimeOffset.Now, "下次再玩");
+            e.Handled = true;
+            return;
+        }
+
         _catMenu.IsOpen = false;
         _pendingMouseTrackAfterPet = false;
         _pointerDown = true;
@@ -253,7 +309,7 @@ internal sealed class DesktopCatWindow : Window
     private void HandleCatMouseEnter(object sender, MouseEventArgs e)
     {
         var now = DateTimeOffset.Now;
-        if (_pointerDown || now < _nextMouseNoticeAt)
+        if (_pointerDown || _playModeActive || now < _nextMouseNoticeAt)
         {
             return;
         }
@@ -272,17 +328,117 @@ internal sealed class DesktopCatWindow : Window
     private void HandleFeedbackElapsed(object? sender, EventArgs e)
     {
         _feedbackTimer.Stop();
-        _feedbackBubble.Visibility = Visibility.Collapsed;
+        if (!_persistentFeedback)
+        {
+            _feedbackBubble.Visibility = Visibility.Collapsed;
+        }
+    }
+
+    private void HandleCatRightButtonDown(object sender, MouseButtonEventArgs e)
+    {
+        if (!_playModeActive)
+        {
+            return;
+        }
+
+        StopPlayWithMiss(DateTimeOffset.Now, "下次再玩");
+        e.Handled = true;
+    }
+
+    private void OpenReminders()
+    {
+        if (_reminderWindow != null) { _reminderWindow.Activate(); return; }
+        _reminderWindow = new ReminderWindow(_settings, () => _reminders.Enqueue("该起来活动一下啦")) { Owner = this };
+        if (_reminderWindow.ShowDialog() == true)
+        {
+            _settings = _reminderWindow.Settings;
+            ShowFeedback("提醒已保存");
+        }
+        _reminderWindow = null;
+    }
+
+    private void StretchCat()
+    {
+        EndPlayMode();
+        HidePersistentFeedback();
+        _stretchUntil = DateTimeOffset.Now.AddSeconds(2.4);
+        _animationPlayer.Play(CatActionId.WakeStretch);
+        _lastAppliedState = CatState.Wake;
+    }
+
+    private bool HandleSchedule(DateTimeOffset now)
+    {
+        var local = now.LocalDateTime;
+        var minute = local.Date.AddHours(local.Hour).AddMinutes(local.Minute);
+        if (_checkedMinute != minute)
+        {
+            _checkedMinute = minute;
+            foreach (var item in _settings.Items.Where(item => item.IsDue(local)))
+                _reminders.Enqueue(item.Text);
+        }
+        if (now < _stretchUntil) return true;
+        if (_stretchUntil != default)
+        {
+            _stretchUntil = default;
+            Apply(_behavior.Start(now));
+        }
+        if (_notice == null)
+        {
+            if (!_reminders.TryDequeue(out _notice)) return false;
+            _approachUntil = now.AddSeconds(30);
+            _holdUntil = default;
+        }
+        if (_holdUntil == default)
+        {
+            if (_autoApproach && now < _approachUntil && Distance(CatCenter, FromDevicePoint(_environment.MouseScreenPosition)) > 90)
+            {
+                WalkToPointerForCodex(_notice, 18);
+                if (_lastAppliedState == CatState.Walk) return true;
+            }
+            _holdUntil = now.AddSeconds(8);
+        }
+        if (now < _holdUntil)
+        {
+            HoldForCodex(_notice);
+            return true;
+        }
+        _notice = null;
+        LeaveCodexOverride(now);
+        return false;
     }
 
     private void HandleTick(object? sender, EventArgs e)
     {
+        var timestamp = Stopwatch.GetTimestamp();
+        _movementScale = Math.Min(1, Stopwatch.GetElapsedTime(_lastTick, timestamp).TotalMilliseconds
+            / NormalTick.TotalMilliseconds);
+        _lastTick = timestamp;
+        UpdateBehavior(DateTimeOffset.Now);
+        var moving = !_pointerDown && _lastAppliedState is (CatState.Walk or CatState.WindowAvoid or CatState.PlayChase);
+        var interval = moving ? MovementTick : NormalTick;
+        if (_tickTimer.Interval != interval) _tickTimer.Interval = interval;
+    }
+
+    private void UpdateBehavior(DateTimeOffset now)
+    {
+        if (!_pointerDown && HandleSchedule(now)) return;
         if (_pointerDown)
         {
             return;
         }
 
-        var now = DateTimeOffset.Now;
+        var codexBusy = HandleCodexActivity(now);
+        if (_playModeActive)
+        {
+            HandlePlayTick(now);
+            return;
+        }
+
+        if (codexBusy)
+        {
+            return;
+        }
+
         if (_behavior.Current?.State is CatState.TaskbarVisit && IsMouseNearTaskbar())
         {
             _nextTaskbarInterestAt = NextTaskbarInterestAt(now);
@@ -335,6 +491,244 @@ internal sealed class DesktopCatWindow : Window
         }
     }
 
+    private bool HandleCodexActivity(DateTimeOffset now)
+    {
+        if (now >= _nextCodexPollAt)
+        {
+            _nextCodexPollAt = now + CodexPollInterval;
+            _codexActivity.Poll(now);
+            var state = !_codexActivity.IsAvailable ? CodexActivityState.Unavailable
+                : _codexActivity.NeedsApproval ? CodexActivityState.NeedsApproval
+                : _codexActivity.Working ? CodexActivityState.Working : CodexActivityState.Idle;
+            _codexUsage = _codexActivity.Usage is { PrimaryUsed: { } used } usage
+                ? new CodexUsageSnapshot((int)Math.Round(100 - used), usage.PrimaryReset,
+                    usage.SecondaryUsed is { } secondary ? (int)Math.Round(100 - secondary) : null, usage.SecondaryReset)
+                : null;
+            UpdateCodexState(state, now);
+            if (_agentNotice is null && _codexActivity.TakeNotice() is { } notice)
+            {
+                _agentNotice = notice;
+                _codexCompletionReminderActive = true;
+                _codexCompletionReminderEndsAt = now + CodexCompletionReminderDuration;
+                EnterCodexOverride();
+            }
+        }
+
+        if (_codexCompletionReminderActive && _agentNotice is { } currentNotice)
+        {
+            if (now < _codexCompletionReminderEndsAt)
+            {
+                var message = currentNotice.Phase switch
+                {
+                    AgentPhase.Failed => "任务出错了",
+                    AgentPhase.NeedsApproval => "需要你批准一下",
+                    _ => CreateCodexCompletionMessage()
+                };
+                if (_autoApproach) WalkToPointerForCodex(message); else HoldForCodex(message);
+                return true;
+            }
+            _agentNotice = null;
+            _codexCompletionReminderActive = false;
+            LeaveCodexOverride(now);
+        }
+
+        // Poll even while playing, but leave the cat's animation and movement to play.
+        // Approval and completion notices above still take precedence.
+        if (_playModeActive && _codexState is not CodexActivityState.NeedsApproval)
+        {
+            return false;
+        }
+
+        if (_codexState is CodexActivityState.Working)
+        {
+            HoldForCodex("正在陪你思考…");
+            return true;
+        }
+
+        if (_codexState is CodexActivityState.NeedsApproval)
+        {
+            if (_autoApproach) WalkToPointerForCodex("需要你批准一下"); else HoldForCodex("需要你批准一下");
+            return true;
+        }
+
+        if (_codexCompletionReminderActive)
+        {
+            if (now < _codexCompletionReminderEndsAt)
+            {
+                WalkToPointerForCodex(CreateCodexCompletionMessage());
+                return true;
+            }
+
+            _codexCompletionReminderActive = false;
+            LeaveCodexOverride(now);
+        }
+
+        return false;
+    }
+
+    private void UpdateCodexState(CodexActivityState state, DateTimeOffset now)
+    {
+        if (state == _codexState)
+        {
+            return;
+        }
+
+        var previous = _codexState;
+        _codexState = state;
+        AppLogger.Log("CodexActivityChanged", $"{previous}->{state}");
+
+        if (state is CodexActivityState.Working)
+        {
+            if (_agentNotice is null) _codexCompletionReminderActive = false;
+            EnterCodexOverride();
+            HoldForCodex("正在陪你思考…");
+            return;
+        }
+
+        if (state is CodexActivityState.NeedsApproval)
+        {
+            _codexCompletionReminderActive = false;
+            EnterCodexOverride();
+            WalkToPointerForCodex("需要你批准一下");
+            return;
+        }
+
+        if (!_codexCompletionReminderActive)
+        {
+            LeaveCodexOverride(now);
+        }
+    }
+
+    private void EnterCodexOverride()
+    {
+        if (_codexOverrideActive)
+        {
+            return;
+        }
+
+        _codexOverrideActive = true;
+        if (_playModeActive)
+        {
+            EndPlayMode();
+        }
+
+        ClearIdleMouseGlance();
+        _pendingMouseTrackAfterPet = false;
+    }
+
+    private void LeaveCodexOverride(DateTimeOffset now)
+    {
+        if (!_codexOverrideActive)
+        {
+            return;
+        }
+
+        _codexOverrideActive = false;
+        HidePersistentFeedback();
+        Apply(_behavior.Start(now));
+    }
+
+    private void HoldForCodex(string message)
+    {
+        EnterCodexOverride();
+        if (_lastAppliedState is not CatState.Idle)
+        {
+            _animationPlayer.Play(CatActionId.IdleSit);
+            _lastAppliedState = CatState.Idle;
+        }
+
+        ShowPersistentFeedback(message);
+    }
+
+    private void WalkToPointerForCodex(string message, double step = WalkStep)
+    {
+        EnterCodexOverride();
+        var pointer = FromDevicePoint(_environment.MouseScreenPosition);
+        var target = ClampToDragPosition(new Point(pointer.X - (Width / 2), pointer.Y - (Height / 2)));
+        var current = new Point(Left, Top);
+        var distance = Distance(current, target);
+        if (distance > CatchDistance)
+        {
+            var facingLeft = target.X < current.X;
+            if (_sprite.FacingLeft != facingLeft)
+            {
+                _sprite.FacingLeft = facingLeft;
+                _animationPlayer.RefreshFacing();
+            }
+
+            if (_lastAppliedState is not CatState.Walk)
+            {
+                _animationPlayer.Play(CatActionId.WalkSlow);
+                _lastAppliedState = CatState.Walk;
+            }
+
+            step *= _movementScale;
+            MoveCat(new Point(
+                current.X + (target.X - current.X) / distance * step,
+                current.Y + (target.Y - current.Y) / distance * step));
+        }
+        else if (_lastAppliedState is not CatState.Idle)
+        {
+            _animationPlayer.Play(CatActionId.IdleSit);
+            _lastAppliedState = CatState.Idle;
+        }
+
+        ShowPersistentFeedback(message);
+    }
+
+    private string CreateCodexCompletionMessage()
+    {
+        if (_codexUsage is not { } usage)
+        {
+            return "对话完成啦";
+        }
+
+        var secondary = usage.SecondaryRemainingPercent is { } weekly
+            ? $" · 本周 {weekly}%"
+            : string.Empty;
+        return $"对话完成啦{Environment.NewLine}5小时剩余 {usage.PrimaryRemainingPercent}%{secondary}";
+    }
+
+    private void ShowUsageWindow()
+    {
+        if (_usageWindow is { IsVisible: true }) { _usageWindow.Activate(); return; }
+        var panel = new StackPanel { Margin = new Thickness(18) };
+        panel.Children.Add(new TextBlock { Text = "Codex 用量", FontSize = 20, FontWeight = FontWeights.SemiBold });
+        var usage = _codexActivity.Usage;
+        void AddWindow(double? used, int? minutes, DateTimeOffset? reset)
+        {
+            if (used is null) return;
+            var label = minutes is 300 ? "5 小时" : minutes is 10080 ? "每周" : minutes is { } m ? $"{m} 分钟" : "用量窗口";
+            var remaining = Math.Clamp(100 - used.Value, 0, 100);
+            panel.Children.Add(new TextBlock { Text = $"{label}剩余 {remaining:0}%", Margin = new Thickness(0, 12, 0, 4) });
+            panel.Children.Add(new System.Windows.Controls.ProgressBar { Minimum = 0, Maximum = 100, Value = remaining, Height = 10 });
+            if (reset is { } time) panel.Children.Add(new TextBlock { Text = $"重置 {time.ToLocalTime():MM-dd HH:mm}", Margin = new Thickness(0, 3, 0, 0) });
+        }
+        if (usage is null) panel.Children.Add(new TextBlock { Text = "暂无用量数据，请先运行 Codex 任务。", Margin = new Thickness(0, 12, 0, 0) });
+        else
+        {
+            AddWindow(usage.PrimaryUsed, usage.PrimaryMinutes, usage.PrimaryReset);
+            AddWindow(usage.SecondaryUsed, usage.SecondaryMinutes, usage.SecondaryReset);
+            var stale = DateTimeOffset.Now - usage.ObservedAt > TimeSpan.FromMinutes(15);
+            panel.Children.Add(new TextBlock { Text = $"{(stale ? "数据可能过期 · " : "更新于 ")}{usage.ObservedAt.ToLocalTime():MM-dd HH:mm}", Margin = new Thickness(0, 12, 0, 0) });
+        }
+        panel.Children.Add(new TextBlock { Text = $"状态 · {_codexState}", Margin = new Thickness(0, 8, 0, 0) });
+        var open = new System.Windows.Controls.Button { Content = "打开 Codex", Margin = new Thickness(0, 12, 0, 0) };
+        open.Click += (_, _) => OpenCodex();
+        panel.Children.Add(open);
+        _usageWindow = new Window { Title = "My Cat · Codex 用量", Width = 280, SizeToContent = SizeToContent.Height,
+            Content = panel, WindowStartupLocation = WindowStartupLocation.CenterScreen, ShowInTaskbar = false };
+        _usageWindow.Closed += (_, _) => _usageWindow = null;
+        _usageWindow.Show();
+    }
+
+    private void OpenCodex()
+    {
+        try { Process.Start(new ProcessStartInfo("codex://launch") { UseShellExecute = true }); }
+        catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException)
+        { ShowFeedback("无法打开 Codex"); }
+    }
+
     private void Apply(CatActionTransition transition)
     {
         var previousState = _lastAppliedState;
@@ -371,12 +765,23 @@ internal sealed class DesktopCatWindow : Window
             PickWalkTarget(transition.StartedAt);
         }
 
-        if (transition.State is not CatState.MouseTrack && _walkTarget.X != Left)
+        if (transition.State == CatState.PlayReady)
+        {
+            _sprite.FacingLeft = _toyPosition.X < CatCenter.X;
+        }
+        else if (transition.State is (CatState.Walk or CatState.WindowAvoid) && _walkTarget.X != Left)
         {
             _sprite.FacingLeft = _walkTarget.X < Left;
         }
 
-        _animationPlayer.Play(transition.ActionId);
+        if (transition.State == CatState.PlayReady)
+        {
+            _animationPlayer.PrepareToPlay(previousState);
+        }
+        else
+        {
+            _animationPlayer.Play(transition.State == CatState.WindowAvoid ? CatActionId.WalkSlow : transition.ActionId);
+        }
         _lastAppliedState = transition.State;
     }
 
@@ -491,6 +896,214 @@ internal sealed class DesktopCatWindow : Window
         Apply(_behavior.ReachWalkEdge(now));
     }
 
+    private void TogglePlayMode()
+    {
+        if (_playModeActive)
+        {
+            StopPlayWithMiss(DateTimeOffset.Now, "下次再玩");
+            return;
+        }
+
+        StartPlayMode(DateTimeOffset.Now);
+    }
+
+    private void StartPlayMode(DateTimeOffset now)
+    {
+        if (_dragging || _pointerDown)
+        {
+            return;
+        }
+
+        _catMenu.IsOpen = false;
+        ClearIdleMouseGlance();
+        _pendingMouseTrackAfterPet = false;
+        var transition = _behavior.StartPlay(now);
+        if (transition is null)
+        {
+            ShowFeedback(_behavior.QuietMode ? "现在安静陪着你" : "等放下再玩");
+            return;
+        }
+
+        _playModeActive = true;
+        // Allow a deliberate play request while the agent is working.
+        _codexOverrideActive = false;
+        EnsureToyWindow();
+        UpdateToyPosition();
+        Apply(transition);
+        RefreshPlayMenu();
+    }
+
+    private void HandlePlayTick(DateTimeOffset now)
+    {
+        if ((_behavior.Current?.State is CatState.PlayReady or CatState.PlayChase) && IsRightButtonDown())
+        {
+            StopPlayWithMiss(now, "下次再玩");
+            return;
+        }
+
+        if (_behavior.QuietMode)
+        {
+            EndPlayMode();
+            Apply(_behavior.SetQuietMode(true, now));
+            return;
+        }
+
+        UpdateToyPosition();
+
+        if (_behavior.Current?.State is CatState.PlayReady)
+        {
+            UpdateToyFacing();
+            if (_animationPlayer.Finished)
+            {
+                _playEndsAt = now + PlayDuration;
+                Apply(_behavior.ChaseToy(now));
+            }
+
+            return;
+        }
+
+        if (_behavior.Current?.State is CatState.PlayChase)
+        {
+            MoveTowardToy();
+            if (Distance(CatCenter, _toyPosition) <= CatchDistance)
+            {
+                EndPlayWithTransition(_behavior.CatchToy(now), "抓到了！");
+                return;
+            }
+
+            if (now >= _playEndsAt)
+            {
+                StopPlayWithMiss(now, "下次再玩");
+            }
+
+            return;
+        }
+
+        if (_behavior.Current?.State is CatState.PlayCatch or CatState.PlayMiss)
+        {
+            var transition = _behavior.Advance(now);
+            if (transition is not null)
+            {
+                _playModeActive = false;
+                RefreshPlayMenu();
+                Apply(transition);
+            }
+
+            return;
+        }
+
+        EndPlayMode();
+    }
+
+    private void StopPlayWithMiss(DateTimeOffset now, string feedback)
+    {
+        if (!_playModeActive)
+        {
+            return;
+        }
+
+        EndPlayWithTransition(_behavior.MissToy(now), feedback);
+    }
+
+    private void EndPlayWithTransition(CatActionTransition transition, string feedback)
+    {
+        CloseToyWindow();
+        Apply(transition);
+        ShowFeedback(feedback);
+    }
+
+    private void EndPlayMode()
+    {
+        _playModeActive = false;
+        CloseToyWindow();
+        RefreshPlayMenu();
+    }
+
+    private void EnsureToyWindow()
+    {
+        if (_toyWindow is not null)
+        {
+            return;
+        }
+
+        _toyWindow = new ToyCursorWindow(_animationCatalog.YarnBellToyPath, ToyWindowSize)
+        {
+            Owner = this
+        };
+        _toyWindow.Show();
+    }
+
+    private void CloseToyWindow()
+    {
+        if (_toyWindow is null)
+        {
+            return;
+        }
+
+        _toyWindow.Close();
+        _toyWindow = null;
+    }
+
+    private void UpdateToyPosition()
+    {
+        _toyPosition = ClampToyCenter(FromDevicePoint(_environment.MouseScreenPosition));
+        _toyWindow?.MoveCenterTo(_toyPosition, _environment.FullScreenBounds);
+    }
+
+    private Point ClampToyCenter(Point candidate)
+    {
+        var screen = _environment.FullScreenBounds;
+        var half = ToyWindowSize / 2;
+        return new Point(
+            Math.Clamp(candidate.X, screen.Left + half, screen.Right - half),
+            Math.Clamp(candidate.Y, screen.Top + half, screen.Bottom - half));
+    }
+
+    private void UpdateToyFacing()
+    {
+        var offset = _toyPosition.X - CatCenter.X;
+        if (Math.Abs(offset) < ToyWindowSize / 4) return;
+        var facingLeft = offset < 0;
+        if (_sprite.FacingLeft == facingLeft) return;
+
+        _sprite.FacingLeft = facingLeft;
+        _animationPlayer.RefreshFacing();
+    }
+
+    private void MoveTowardToy()
+    {
+        var current = new Point(Left, Top);
+        var target = ClampToDragPosition(new Point(
+            _toyPosition.X - (Width / 2),
+            _toyPosition.Y - (Height / 2)));
+        var deltaX = target.X - current.X;
+        var deltaY = target.Y - current.Y;
+        var distance = Distance(current, target);
+        UpdateToyFacing();
+
+        var step = PlayStep * _movementScale;
+        if (distance <= step)
+        {
+            MoveCat(target);
+            return;
+        }
+
+        var candidate = ClampToDragPosition(new Point(
+            current.X + ((deltaX / distance) * step),
+            current.Y + ((deltaY / distance) * step)));
+        MoveCat(candidate);
+    }
+
+    private void MoveCat(Point target)
+    {
+        var distance = Distance(new Point(Left, Top), target);
+        Left = target.X;
+        Top = target.Y;
+        _animationPlayer.AdvanceWalk(distance);
+    }
+
+    private Point CatCenter => new(Left + (Width / 2), Top + (Height / 2));
+
     private Grid CreateCatSurface()
     {
         var surface = new Grid
@@ -522,12 +1135,18 @@ internal sealed class DesktopCatWindow : Window
             CountMetric(metrics => metrics.CountClick());
         }));
 
+        _playMenuItem = MenuItem("和它玩一会儿", TogglePlayMode);
+        menu.Items.Add(_playMenuItem);
+
         var tellMenu = new MenuItem { Header = "告诉它" };
         tellMenu.Items.Add(MenuItem("我家猫在睡觉", () => Record(CatEventType.Rest, CatEventSource.DesktopCatMenu)));
         tellMenu.Items.Add(MenuItem("我家猫在玩", () => Record(CatEventType.Activity, CatEventSource.DesktopCatMenu)));
         tellMenu.Items.Add(MenuItem("我家猫在陪我", () => Record(CatEventType.Accompany, CatEventSource.DesktopCatMenu)));
         menu.Items.Add(tellMenu);
         menu.Items.Add(MenuItem("调整作息", OpenBehaviorSettings));
+        menu.Items.Add(MenuItem("伸懒腰", StretchCat));
+        menu.Items.Add(MenuItem("提醒与启动", OpenReminders));
+        menu.Items.Add(MenuItem("查看 Codex 用量", ShowUsageWindow));
         _quietModeMenuItem = MenuItem("安静一会儿", () => SetQuietMode(!_behavior.QuietMode));
         menu.Items.Add(_quietModeMenuItem);
 
@@ -551,6 +1170,8 @@ internal sealed class DesktopCatWindow : Window
         _feedbackText.FontSize = 13;
         _feedbackText.FontWeight = FontWeights.SemiBold;
         _feedbackText.TextAlignment = TextAlignment.Center;
+        _feedbackText.TextWrapping = TextWrapping.Wrap;
+        _feedbackText.MaxWidth = 168;
 
         return new Border
         {
@@ -564,12 +1185,13 @@ internal sealed class DesktopCatWindow : Window
             Padding = new Thickness(10, 4, 10, 4),
             Child = _feedbackText,
             Visibility = Visibility.Collapsed,
-            IsHitTestVisible = false
+            IsHitTestVisible = true
         };
     }
 
     private void OpenCatMenu()
     {
+        RefreshPlayMenu();
         _catMenu.PlacementTarget = _sprite;
         _catMenu.IsOpen = true;
     }
@@ -648,10 +1270,31 @@ internal sealed class DesktopCatWindow : Window
 
     private void ShowFeedback(string text)
     {
+        _persistentFeedback = false;
         _feedbackText.Text = text;
         _feedbackBubble.Visibility = Visibility.Visible;
         _feedbackTimer.Stop();
         _feedbackTimer.Start();
+    }
+
+    private void ShowPersistentFeedback(string text)
+    {
+        if (_feedbackText.Text == text && _feedbackBubble.Visibility is Visibility.Visible && _persistentFeedback)
+        {
+            return;
+        }
+
+        _persistentFeedback = true;
+        _feedbackTimer.Stop();
+        _feedbackText.Text = text;
+        _feedbackBubble.Visibility = Visibility.Visible;
+    }
+
+    private void HidePersistentFeedback()
+    {
+        _persistentFeedback = false;
+        _feedbackTimer.Stop();
+        _feedbackBubble.Visibility = Visibility.Collapsed;
     }
 
     private void LoadLearningState()
@@ -778,6 +1421,11 @@ internal sealed class DesktopCatWindow : Window
     private void SetQuietMode(bool enabled)
     {
         var wasQuiet = _behavior.QuietMode;
+        if (enabled && _playModeActive)
+        {
+            EndPlayMode();
+        }
+
         Apply(_behavior.SetQuietMode(enabled, DateTimeOffset.Now));
         if (_quietModeMenuItem is not null)
         {
@@ -793,6 +1441,14 @@ internal sealed class DesktopCatWindow : Window
         ShowFeedback(enabled ? "安静陪着你" : "回来陪你");
     }
 
+    private void RefreshPlayMenu()
+    {
+        if (_playMenuItem is not null)
+        {
+            _playMenuItem.Header = _playModeActive ? "停止玩耍" : "和它玩一会儿";
+        }
+    }
+
     private void ShowAbout()
     {
         System.Windows.MessageBox.Show(
@@ -803,6 +1459,31 @@ internal sealed class DesktopCatWindow : Window
             $"关于 {ProductInfo.Name}",
             MessageBoxButton.OK,
             MessageBoxImage.Information);
+    }
+
+    private void ShowChatGptConnection()
+    {
+        var available = _codexActivity.IsAvailable;
+        var stateText = !available
+            ? "未检测到 ChatGPT/Codex 本地任务目录"
+            : _codexState switch
+            {
+                CodexActivityState.Working => "已连接 · 对话进行中",
+                CodexActivityState.NeedsApproval => "已连接 · 正在等待权限批准",
+                _ => "已连接 · 当前空闲"
+            };
+        var help = available
+            ? "无需 API Key，小猫会自动读取本机任务状态。"
+            : "请先安装并运行 ChatGPT 桌面应用的 Codex/Work 功能或 Codex CLI。若使用自定义目录，可设置 MYCAT_CODEX_HOME 后重启小猫。";
+
+        System.Windows.MessageBox.Show(
+            this,
+            $"{stateText}{Environment.NewLine}{Environment.NewLine}" +
+            $"检测目录：{_codexActivity.SessionsDirectory}{Environment.NewLine}{Environment.NewLine}" +
+            help,
+            "ChatGPT 联动状态",
+            MessageBoxButton.OK,
+            available ? MessageBoxImage.Information : MessageBoxImage.Warning);
     }
 
     private void OpenDirectory(string path, string label)
@@ -970,24 +1651,27 @@ internal sealed class DesktopCatWindow : Window
         var deltaY = _walkTarget.Y - current.Y;
         var distance = Distance(current, _walkTarget);
 
-        if (distance <= WalkStep)
+        var step = WalkStep * _movementScale;
+        if (distance <= step)
         {
-            Left = _walkTarget.X;
-            Top = _walkTarget.Y;
+            MoveCat(_walkTarget);
             return true;
         }
 
-        _sprite.FacingLeft = deltaX < 0;
+        if (deltaX != 0 && _sprite.FacingLeft != (deltaX < 0))
+        {
+            _sprite.FacingLeft = deltaX < 0;
+            _animationPlayer.RefreshFacing();
+        }
         var candidate = ClampWalkPosition(new Point(
-            current.X + ((deltaX / distance) * WalkStep),
-            current.Y + ((deltaY / distance) * WalkStep)));
+            current.X + ((deltaX / distance) * step),
+            current.Y + ((deltaY / distance) * step)));
         if (candidate == current)
         {
             return true;
         }
 
-        Left = candidate.X;
-        Top = candidate.Y;
+        MoveCat(candidate);
         return false;
     }
 
@@ -1224,8 +1908,17 @@ internal sealed class DesktopCatWindow : Window
             return fallback;
         }
 
-        if (Math.Abs(dx) >= Math.Abs(dy))
+        var horizontal = Math.Abs(dx);
+        var vertical = Math.Abs(dy);
+        var wasHorizontal = fallback == CatActionId.MouseTrackLeft || fallback == CatActionId.MouseTrackRight;
+        if (deadZone == MouseTrackDeadZone && Math.Abs(horizontal - vertical) < 12)
         {
+            return fallback;
+        }
+
+        if (horizontal >= vertical)
+        {
+            if (wasHorizontal && horizontal < deadZone) return fallback;
             _sprite.FacingLeft = dx < 0;
             return dx < 0 ? CatActionId.MouseTrackLeft : CatActionId.MouseTrackRight;
         }
@@ -1283,6 +1976,11 @@ internal sealed class DesktopCatWindow : Window
         var y = second.Y - first.Y;
         return Math.Sqrt((x * x) + (y * y));
     }
+
+    private static bool IsRightButtonDown() => (GetAsyncKeyState(VkRButton) & 0x8000) != 0;
+
+    [DllImport("user32.dll")]
+    private static extern short GetAsyncKeyState(int virtualKey);
 
     private enum WalkPurpose
     {
